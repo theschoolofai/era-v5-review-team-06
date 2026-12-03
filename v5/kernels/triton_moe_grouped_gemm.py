@@ -64,11 +64,12 @@ def _grouped_gemm_fwd_kernel(
     stride_bn,  # B is [E, K, N]
     stride_cm,
     stride_cn,  # C is [M_total, N]
+    DOT_PRECISION: tl.constexpr,  # "ieee" for fp32 inputs: tl.dot defaults to TF32 (10-bit mantissa) on fp32
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
 ):
-    pid_e = tl.program_id(0)  # expert index
+    pid_e = tl.program_id(0).to(tl.int64)  # expert index; int64: pid_e * stride_be passes 2^31 at E*K*N >= 2^31
     pid_m = tl.program_id(1)  # M-tile index within this expert
     pid_n = tl.program_id(2)  # N-tile index
 
@@ -81,7 +82,7 @@ def _grouped_gemm_fwd_kernel(
     if pid_m * BLOCK_M >= M_e:
         return
 
-    offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+    offs_m = (pid_m * BLOCK_M).to(tl.int64) + tl.arange(0, BLOCK_M)  # int64: offs_m * stride_ak can pass 2^31
     offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
 
     # Base pointers for this expert
@@ -105,7 +106,7 @@ def _grouped_gemm_fwd_kernel(
         mask_b = (offs_k[:, None] < K) & (offs_n[None, :] < N)
         b_tile = tl.load(b_ptrs, mask=mask_b, other=0.0)
 
-        acc += tl.dot(a_tile, b_tile)
+        acc += tl.dot(a_tile, b_tile, input_precision=DOT_PRECISION)
 
     # Store result
     c_ptrs = c_base + offs_m[:, None] * stride_cm + offs_n[None, :] * stride_cn
@@ -157,11 +158,12 @@ def _grouped_gemm_dweight_kernel(
     stride_dbe,
     stride_dbk,
     stride_dbn,  # dB is [E, K_in, N_out]
+    DOT_PRECISION: tl.constexpr,  # "ieee" for fp32 inputs (see the forward kernel)
     BLOCK_K: tl.constexpr,  # tiles K_in dimension
     BLOCK_N: tl.constexpr,  # tiles N_out dimension
     BLOCK_M: tl.constexpr,  # tiles M_e (reduction) dimension
 ):
-    pid_e = tl.program_id(0)
+    pid_e = tl.program_id(0).to(tl.int64)  # int64: pid_e * stride_dbe passes 2^31 at E*K*N >= 2^31
     pid_k = tl.program_id(1)  # K_in tile
     pid_n = tl.program_id(2)  # N_out tile
 
@@ -178,7 +180,7 @@ def _grouped_gemm_dweight_kernel(
     acc = tl.zeros((BLOCK_K, BLOCK_N), dtype=tl.float32)
 
     for m_start in range(0, M_e, BLOCK_M):
-        offs_m = m_start + tl.arange(0, BLOCK_M)
+        offs_m = m_start.to(tl.int64) + tl.arange(0, BLOCK_M)  # int64: offs_m * stride_am can pass 2^31
 
         # Load A^T tile: A[m, k] transposed → [BLOCK_K, BLOCK_M] read as A[m, k]
         a_ptrs = a_base + offs_m[None, :] * stride_am + offs_k[:, None] * stride_ak
@@ -191,7 +193,7 @@ def _grouped_gemm_dweight_kernel(
         dc_tile = tl.load(dc_ptrs, mask=mask_dc, other=0.0)  # [BLOCK_M, BLOCK_N]
 
         acc += tl.dot(
-            a_tile, dc_tile
+            a_tile, dc_tile, input_precision=DOT_PRECISION
         )  # [BLOCK_K, BLOCK_M] @ [BLOCK_M, BLOCK_N] = [BLOCK_K, BLOCK_N]
 
     # Store dB[e, k, n]
@@ -204,6 +206,11 @@ def _grouped_gemm_dweight_kernel(
 # ============================================================================
 # Python wrappers
 # ============================================================================
+
+
+def _dot_precision(*tensors):
+    """tl.dot input precision: exact fp32 products when any input is fp32, the default (bf16/fp16 ignore it) otherwise."""
+    return "ieee" if any(t.dtype == torch.float32 for t in tensors) else "tf32"
 
 
 def _compute_offsets(expert_counts, device):
@@ -254,6 +261,7 @@ def _grouped_gemm_forward(a, b, offsets, E, max_M):
         b.stride(2),
         c.stride(0),
         c.stride(1),
+        _dot_precision(a, b),
     )
     return c
 
@@ -288,6 +296,7 @@ def _grouped_gemm_dweight(a, grad_c, offsets, E, K_in, N_out, max_M, out_dtype):
         dB.stride(0),
         dB.stride(1),
         dB.stride(2),
+        _dot_precision(a, grad_c),
     )
     return dB
 

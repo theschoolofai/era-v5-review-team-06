@@ -166,6 +166,8 @@ def _fused_proj_sigmoid_bias_kernel(
     stride_ym,
     stride_yn,
     N_sigmoid: tl.constexpr,  # first N_sigmoid output cols get sigmoid
+    HAS_BIAS: tl.constexpr,  # bias is optional (FusedBetaGkFn passes None when the layer has none)
+    DOT_PRECISION: tl.constexpr,  # "ieee" for fp32 inputs: tl.dot defaults to TF32 (10-bit mantissa) on fp32
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
@@ -191,13 +193,14 @@ def _fused_proj_sigmoid_bias_kernel(
         w_vals = tl.load(
             W, mask=(rn[None, :] < N) & (rk[:, None] + k_start < K), other=0.0
         )
-        acc += tl.dot(x_vals, w_vals)
+        acc += tl.dot(x_vals, w_vals, input_precision=DOT_PRECISION)
         X += BLOCK_K * stride_xk
         W += BLOCK_K * stride_wk
 
     # Add bias
-    bias_vals = tl.load(Bias_ptr + rn, mask=rn < N, other=0.0)
-    acc += bias_vals[None, :]
+    if HAS_BIAS:
+        bias_vals = tl.load(Bias_ptr + rn, mask=rn < N, other=0.0)
+        acc += bias_vals[None, :]
 
     # Apply sigmoid to first N_sigmoid columns
     col_offset = pid_n * BLOCK_N
@@ -217,7 +220,7 @@ def fused_beta_gk_proj_triton(x, weight, bias, n_sigmoid):
     Args:
         x: [B, T, D_in]
         weight: [N_out, D_in]  (N_out = n_sigmoid + n_rest)
-        bias: [N_out]
+        bias: [N_out] or None
         n_sigmoid: int, number of first output columns to apply sigmoid to
 
     Returns:
@@ -230,7 +233,8 @@ def fused_beta_gk_proj_triton(x, weight, bias, n_sigmoid):
 
     x_2d = x.reshape(M, D_in).contiguous()
     weight = weight.contiguous()
-    bias = bias.contiguous()
+    has_bias = bias is not None
+    bias = bias.contiguous() if has_bias else weight  # any pointer: the kernel does not read it without a bias
 
     y = torch.empty(M, N_out, device=x.device, dtype=x.dtype)
 
@@ -254,6 +258,8 @@ def fused_beta_gk_proj_triton(x, weight, bias, n_sigmoid):
         y.stride(0),
         y.stride(1),
         N_sigmoid=n_sigmoid,
+        HAS_BIAS=has_bias,
+        DOT_PRECISION="ieee" if torch.float32 in (x.dtype, weight.dtype) else "tf32",
     )
 
     y = y.reshape(*orig_shape, N_out)

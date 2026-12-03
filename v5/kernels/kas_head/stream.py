@@ -25,7 +25,7 @@ from dataclasses import dataclass
 import torch
 import torch.nn.functional as F
 
-CODE_CHANNELS, CODE_POSITIONS, BYTES = 64, 32, 256
+CODE_POSITIONS, BYTES = 32, 256              # the codec's channel count C comes from the head (codec_channels)
 IGNORE_INDEX = -100
 
 
@@ -46,19 +46,25 @@ def build_table(head):
     global TABLE_BUILDS
     TABLE_BUILDS += 1
     d, dtype = head.in_features, head.W_out.dtype
-    G = head.codec.G.to(dtype)
-    Q = torch.einsum("dcp,bc->pbd", head.W_out.view(d, head.codec.C, CODE_POSITIONS), G)
+    G = head.codec.G.to(dtype)                   # [256, C]: C is the codec's channel count (64 for the V2 codec)
+    C = G.shape[1]
+    if head.W_out.shape[1] != C * CODE_POSITIONS:  # lab #1216: a clear error instead of a view error
+        raise ValueError(f"W_out is [{d}, {head.W_out.shape[1]}], expected [d, {C} * {CODE_POSITIONS}] "
+                         f"for a codec with {C} channels")
+    Q = torch.einsum("dcp,bc->pbd", head.W_out.view(d, C, CODE_POSITIONS), G)
     beta = head.beta.to(torch.float64)[head.lengths.repeat_interleave(head.lengths)]
     per_byte = (head.scales.to(torch.float64) * beta).to(dtype)
     return Q.reshape(CODE_POSITIONS * BYTES, d), per_byte
 
 
 def _tok_u(head, keep):
-    """The low-rank rows with the head's vocabulary dropout: one mask, passed in or drawn as models/kas_fold.py does."""
+    """The low-rank rows with the head's vocabulary dropout, using the step's mask `keep`. In training with dropout a
+    missing mask raises, as v10 does: drawing one here gave a new mask on every call (27 Nov one-mask-per-step rule)."""
     if not head.training or head.tok_dropout == 0:
         return head.tok_u
     if keep is None:
-        keep = torch.rand((head.out_features, 1), device=head.tok_u.device) >= head.tok_dropout
+        raise RuntimeError("KAS head in training mode with dropout needs the step mask: pass keep=(head._row_mask > 0) "
+                           "from an open head step (begin_step())")
     return head.tok_u * keep.reshape(-1, 1).to(head.tok_u.dtype) / (1.0 - head.tok_dropout)
 
 
@@ -177,7 +183,8 @@ def kas_head_ce_multi(head, items, cfg: Config = Config(), keep=None):
         bad.append((valid & ((y2 < 0) | (y2 >= head.out_features))).any())
         hs.append(h2)
         ys.append(torch.where(valid, y2, -1))         # -1 never falls in a chunk: no target, weight 0
-        ws.append(valid.to(acc) * (float(weight) / valid.sum().clamp_min(1)))
+        # lab #1216: the count in acc; an integer count divided by a float rounds to fp32 (3e-8 relative on the fp64 path)
+        ws.append(valid.to(acc) * (float(weight) / valid.sum().clamp_min(1).to(acc)))
     # the lead F1: a target that is neither ignore_index nor in [0, V) would otherwise count as a token with no target
     # (-1 is the internal "no target" marker). One host sync per call, as offsets.tolist() already costs.
     if bool(torch.stack(bad).any()):

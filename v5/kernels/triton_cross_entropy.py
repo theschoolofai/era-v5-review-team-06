@@ -62,7 +62,8 @@ def _liger_cross_entropy_kernel(
         )
 
         if HAS_SOFTCAP:
-            X_block = softcap * _tanh(X_block / softcap)
+            # the softcap maps the -inf padding past n_cols to -softcap: put it back, or each padded column adds mass
+            X_block = tl.where(mask, softcap * _tanh(X_block / softcap), float("-inf"))
 
         block_max = tl.max(X_block)
         m_new = tl.maximum(m, block_max)
@@ -105,10 +106,24 @@ def _liger_cross_entropy_kernel(
 
 
 def _fused_linear_ce_forward(
-    _input, weight, target, ignore_index, reduction, max_chunk_bytes, softcap=0.0
+    _input, weight, target, ignore_index, reduction, max_chunk_bytes, softcap=0.0, needs_grad=True
 ):
     BT, H = _input.shape
     V = weight.shape[0]
+    # needs_grad: False under torch.no_grad() (a Parameter keeps requires_grad=True there, and grad mode is always off
+    # inside autograd.Function.forward, so the caller decides)
+    grad_input = torch.zeros_like(_input) if needs_grad and _input.requires_grad else None
+    grad_weight = torch.zeros_like(weight) if needs_grad and weight.requires_grad else None
+    if BT == 0:
+        return torch.zeros((), device=_input.device, dtype=torch.float32), grad_input, grad_weight
+
+    # One host sync, as before: the valid-token count and whether any target is outside [0, V) and not ignore_index
+    # (such a target read outside the logits row).
+    valid = target != ignore_index
+    n_valid, n_bad = torch.stack([valid.sum(), (valid & ((target < 0) | (target >= V))).sum()]).tolist()
+    if n_bad:
+        raise ValueError(f"{n_bad} target(s) outside [0, {V}) and not ignore_index={ignore_index}")
+    n_non_ignore = max(int(n_valid), 1)
 
     # With bf16 logits (instead of float32), each row uses half the memory
     # so the same byte budget supports 2x more rows per chunk
@@ -122,10 +137,7 @@ def _fused_linear_ce_forward(
     chunk_size = min(_cs, BT)
 
     BLOCK_SIZE = min(_MAX_FUSED_SIZE, triton.next_power_of_2(V))
-    n_non_ignore = max(int((target != ignore_index).sum().item()), 1)
 
-    grad_input = torch.zeros_like(_input) if _input.requires_grad else None
-    grad_weight = torch.zeros_like(weight) if weight.requires_grad else None
     loss_accum = torch.zeros(1, device=_input.device, dtype=torch.float32)
 
     weight_T = weight.t()  # View, no copy (cuBLAS handles transposed B natively)
@@ -181,11 +193,11 @@ def _fused_linear_ce_forward(
 class _FusedLinearCEFunction(torch.autograd.Function):
     @staticmethod
     def forward(
-        ctx, _input, weight, target, ignore_index, reduction, max_chunk_gb, softcap
+        ctx, _input, weight, target, ignore_index, reduction, max_chunk_gb, softcap, needs_grad
     ):
         max_chunk_bytes = int(max_chunk_gb * 1024 * 1024 * 1024)
         loss, grad_input, grad_weight = _fused_linear_ce_forward(
-            _input, weight, target, ignore_index, reduction, max_chunk_bytes, softcap
+            _input, weight, target, ignore_index, reduction, max_chunk_bytes, softcap, needs_grad
         )
         ctx.save_for_backward(grad_input, grad_weight)
         return loss
@@ -193,12 +205,13 @@ class _FusedLinearCEFunction(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad_output):
         grad_input, grad_weight = ctx.saved_tensors
+        # out of place: the saved gradients stay as computed, so a retained graph gives the same result twice
         if not torch.equal(grad_output, torch.tensor(1.0, device=grad_output.device)):
             if grad_input is not None:
-                grad_input *= grad_output
+                grad_input = grad_input * grad_output
             if grad_weight is not None:
-                grad_weight *= grad_output
-        return grad_input, grad_weight, None, None, None, None, None
+                grad_weight = grad_weight * grad_output
+        return grad_input, grad_weight, None, None, None, None, None, None
 
 
 class FusedLinearCrossEntropyLoss(torch.nn.Module):
@@ -220,4 +233,5 @@ class FusedLinearCrossEntropyLoss(torch.nn.Module):
             self.reduction,
             self.max_chunk_gb,
             self.softcap,
+            torch.is_grad_enabled(),
         )

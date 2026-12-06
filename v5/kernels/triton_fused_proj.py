@@ -16,6 +16,8 @@ import torch.nn.functional as F
 import triton
 import triton.language as tl
 
+from ._autocast import autocast_inputs
+
 # ============================================================================
 # Simple fused projection (concat weights + F.linear + split)
 # ============================================================================
@@ -226,6 +228,7 @@ def fused_beta_gk_proj_triton(x, weight, bias, n_sigmoid):
     Returns:
         (beta, gk) where beta has sigmoid applied
     """
+    x, weight, bias = autocast_inputs(x, weight, bias)  # under autocast fp32 inputs become bf16 working copies (see _autocast.py)
     orig_shape = x.shape[:-1]
     D_in = x.shape[-1]
     N_out = weight.shape[0]

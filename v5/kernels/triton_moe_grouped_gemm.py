@@ -9,6 +9,8 @@ Called 3x per MoEFFN (gate, up, down) x 8 layers = 24 grouped GEMMs per forward 
 """
 
 import torch
+
+from ._autocast import autocast_inputs
 import triton
 import triton.language as tl
 
@@ -362,6 +364,7 @@ def triton_grouped_gemm(
     assert (
         a.dim() == 2 and b.dim() == 3
     ), f"Expected a=[M,K] b=[E,K,N], got a={a.shape} b={b.shape}"
+    a, b = autocast_inputs(a, b)  # under autocast fp32 inputs become bf16 working copies, as for a matmul (see _autocast.py)
     a = a.contiguous()
     b = b.contiguous()
 
@@ -411,6 +414,7 @@ def pytorch_grouped_gemm_simple(a, b, expert_counts):
 def triton_grouped_gemm_offsets(a: torch.Tensor, b: torch.Tensor, offsets: torch.Tensor, bound: int) -> torch.Tensor:
     """v5 (CRITIQUE2 H5): grouped GEMM with DEVICE offsets [E+1] (int64) and a host bound >= max per-expert count (e.g. the token count): no .item(), no .tolist().
     Same kernels and autograd as triton_grouped_gemm."""
+    a, b = autocast_inputs(a, b)  # same autocast rule as triton_grouped_gemm
     a = a.contiguous(); b = b.contiguous()
     counts = offsets[1:] - offsets[:-1]
     return TritonGroupedGEMMFn.apply(a, b, counts, offsets.to(torch.int64).contiguous(), int(bound), b.shape[0])

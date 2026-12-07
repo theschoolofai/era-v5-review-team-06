@@ -120,7 +120,7 @@ if HAS_TRITON:
             q_k_mask = q_mask[:, None] & idx_load_mask[None, :]
             qi_indices = tl.load(idx_ptrs, mask=q_k_mask, other=0)
             qi_mask_val = tl.load(mask_ptrs, mask=q_k_mask, other=0.0)
-            qi_mask = (qi_mask_val > 0.5) & (qi_indices < seq_kv)
+            qi_mask = (qi_mask_val > 0.5) & (qi_indices >= 0) & (qi_indices < seq_kv)
 
             k_ptrs = (
                 k_base
@@ -305,7 +305,7 @@ if HAS_TRITON:
                 mask_row + k_block_offs * stride_mk, mask=idx_load_mask, other=0.0
             )
             valid = (
-                idx_load_mask & (qi_mask_val > 0.5) & (qi_indices < seq_kv) & row_active
+                idx_load_mask & (qi_mask_val > 0.5) & (qi_indices >= 0) & (qi_indices < seq_kv) & row_active
             )
 
             k_ptrs = (

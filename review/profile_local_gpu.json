@@ -1,0 +1,171 @@
+{
+ "env": {
+  "gpu": "one local GPU, 15.4 GiB",
+  "torch": "2.14.1+cu130",
+  "triton": "3.8.0",
+  "base": "2355f72",
+  "head": "2450b35",
+  "warmup": 3,
+  "iters": 10
+ },
+ "command": "PYTHONPATH=. python review/profile_kernels.py",
+ "sparse_attention": {
+  "shape": {
+   "B": 1,
+   "T": 4096,
+   "H": 16,
+   "D": 128,
+   "k_sel": 64,
+   "dtype": "bf16"
+  },
+  "fwd": {
+   "ms": 55.996,
+   "peak_GiB": 0.047
+  },
+  "fwd_bwd_split_k_16": {
+   "ms": 68.505,
+   "peak_GiB": 1.235
+  },
+  "fwd_bwd_split_k_4": {
+   "ms": 63.539,
+   "peak_GiB": 0.485
+  },
+  "fwd_bwd_split_k_1": {
+   "ms": 62.844,
+   "peak_GiB": 0.412
+  },
+  "split_k_default": 16,
+  "sdpa_dense_causal_fwd_bwd": {
+   "ms": 3.307,
+   "peak_GiB": 0.125
+  },
+  "note": "SDPA is a reference point only: dense causal reads T/2 keys per query on average, sparse reads k_sel.",
+  "register_spills": {
+   "_sparse_attn_fwd_kernel": {
+    "n_regs": 40,
+    "n_spills": 4732
+   },
+   "_sparse_attn_bwd_dq_kernel": {
+    "n_regs": 128,
+    "n_spills": 0
+   },
+   "_sparse_attn_bwd_dkdv_keymajor_splitk_kernel": {
+    "n_regs": 72,
+    "n_spills": 0
+   }
+  }
+ },
+ "moe": {
+  "shape": {
+   "E": 8,
+   "K": 1024,
+   "N": 2816,
+   "tokens_routed": 16384
+  },
+  "bfloat16_fwd_bwd_before": {
+   "ms": 3.975,
+   "peak_GiB": 0.203
+  },
+  "bfloat16_fwd_bwd_after": {
+   "ms": 3.953,
+   "peak_GiB": 0.203
+  },
+  "float32_fwd_bwd_before": {
+   "ms": 8.048,
+   "peak_GiB": 0.406
+  },
+  "float32_fwd_bwd_after": {
+   "ms": 12.735,
+   "peak_GiB": 0.406
+  },
+  "note": "bf16 is unchanged by the fix; fp32 'after' uses exact fp32 products (ieee) instead of TF32."
+ },
+ "cross_entropy": {
+  "shape": {
+   "N": 8192,
+   "H": 1024,
+   "V": 65536,
+   "dtype": "bf16",
+   "softcap": 15.0
+  },
+  "train_fwd_bwd_before": {
+   "ms": 39.378,
+   "peak_GiB": 1.125
+  },
+  "eval_no_grad_before": {
+   "ms": 39.66,
+   "peak_GiB": 1.266
+  },
+  "train_fwd_bwd_after": {
+   "ms": 41.252,
+   "peak_GiB": 1.125
+  },
+  "eval_no_grad_after": {
+   "ms": 13.33,
+   "peak_GiB": 1.0
+  },
+  "train_fwd_bwd_N32768_max_chunk_gb_8.0": {
+   "ms": 153.958,
+   "peak_GiB": 4.125
+  },
+  "train_fwd_bwd_N32768_max_chunk_gb_1.0": {
+   "ms": 161.043,
+   "peak_GiB": 1.125
+  },
+  "train_fwd_bwd_N32768_max_chunk_gb_0.25": {
+   "ms": 167.558,
+   "peak_GiB": 0.375
+  },
+  "note": "max_chunk_gb 8.0 is the default: a chunk holds up to 8 GiB of bf16 logits, so at N 32768, V 65536 (4 GiB of logits) all rows go in one chunk. Smaller budgets chunk the rows."
+ },
+ "beta_gk": {
+  "shape": {
+   "B": 4,
+   "T": 2048,
+   "D_in": 1024,
+   "n_beta": 16,
+   "n_gk": 1024
+  },
+  "bfloat16_fwd_before": {
+   "ms": 0.202,
+   "peak_GiB": 0.016
+  },
+  "bfloat16_fwd_after": {
+   "ms": 0.203,
+   "peak_GiB": 0.016
+  },
+  "bfloat16_fwd_after_no_bias": {
+   "ms": 0.203,
+   "peak_GiB": 0.016
+  },
+  "float32_fwd_before": {
+   "ms": 0.4,
+   "peak_GiB": 0.032
+  },
+  "float32_fwd_after": {
+   "ms": 1.383,
+   "peak_GiB": 0.032
+  },
+  "float32_fwd_after_no_bias": {
+   "ms": 1.363,
+   "peak_GiB": 0.032
+  },
+  "note": "the base code cannot run without a bias (AttributeError), so no_bias has an 'after' number only."
+ },
+ "kas_head": {
+  "shape": {
+   "V": 32768,
+   "d": 768,
+   "N": 8192
+  },
+  "v10_fwd_bwd_bf16_cells": {
+   "ms": 43.081,
+   "peak_GiB": 0.331
+  },
+  "v10_fwd_bwd_fp32_cells": {
+   "ms": 329.411,
+   "peak_GiB": 0.67
+  },
+  "note": "the #1216 port and the keep rule do not touch the v10 kernels; one 'after' number per path."
+ }
+}

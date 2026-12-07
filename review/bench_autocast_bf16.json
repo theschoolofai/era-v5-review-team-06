@@ -1,0 +1,41 @@
+{
+ "base": "7896fa7",
+ "torch": "2.14.1+cu130",
+ "gpu_total_GiB": 79.3,
+ "shapes": {
+  "experts": 8,
+  "K": 4096,
+  "N": 1536,
+  "tokens": 16384,
+  "beta_gk_D": 4096,
+  "beta_gk_N_out": 1536,
+  "n_sigmoid": 32
+ },
+ "setting": "fp32 master weights and fp32 activations under torch.autocast(cuda, bfloat16); forward + backward",
+ "moe_grouped_gemm": {
+  "before": {
+   "ms": 36.692,
+   "peak_GiB": 0.813,
+   "out_dtype": "torch.float32"
+  },
+  "after": {
+   "ms": 7.063,
+   "peak_GiB": 0.625,
+   "out_dtype": "torch.bfloat16"
+  },
+  "speedup": 5.19
+ },
+ "beta_gk_installed": {
+  "before": {
+   "ms": 49.539,
+   "peak_GiB": 0.57,
+   "out_dtype": "torch.float32"
+  },
+  "after": {
+   "ms": 5.597,
+   "peak_GiB": 0.566,
+   "out_dtype": "torch.bfloat16"
+  },
+  "speedup": 8.85
+ }
+}

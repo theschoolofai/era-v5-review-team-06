@@ -8,6 +8,8 @@ Nothing in the V4 repo or the lab repo is edited: install(M) swaps two module-le
       backward: dpre = cat(g_beta * beta*(1-beta), g_gk);  dx = dpre @ W;  dW = dpre^T @ x;  db = dpre.sum(0)"""
 import torch
 
+from ._autocast import autocast_inputs
+
 class FusedScatterFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, sorted_out, weights, token_indices, N, orig, use_atomic):
@@ -53,5 +55,8 @@ def install(M):
     M._orig_fused_beta_gk_proj_triton = getattr(M, "_orig_fused_beta_gk_proj_triton", M.fused_beta_gk_proj_triton)
     o1, o2 = M._orig_fused_weighted_scatter_add, M._orig_fused_beta_gk_proj_triton
     M.fused_weighted_scatter_add = lambda sorted_out, weights, token_indices, N, use_atomic=False: FusedScatterFn.apply(sorted_out, weights, token_indices, N, o1, use_atomic)
-    M.fused_beta_gk_proj_triton = lambda x, weight, bias, n_sigmoid: FusedBetaGkFn.apply(x, weight, bias, n_sigmoid, o2)
+    def beta_gk(x, weight, bias, n_sigmoid):
+        x, weight, bias = autocast_inputs(x, weight, bias)   # cast outside the Function: fp32 master weights get fp32 gradients
+        return FusedBetaGkFn.apply(x, weight, bias, n_sigmoid, o2)
+    M.fused_beta_gk_proj_triton = beta_gk
     return M

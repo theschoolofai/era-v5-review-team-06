@@ -3,10 +3,12 @@
 "before" imports the kernel files as they are at BASE (the review head this change is stacked on): the wrappers pass
 the fp32 tensors through, so the kernels run in fp32. "after" imports the working tree: the wrappers cast to bf16.
 Each timing is the mean of N_ITERS CUDA-event-timed calls after N_WARMUP calls; peak_GiB is the peak allocated memory
-above what was allocated before the timed calls. Every shape is a CLI value (defaults: the shapes of the GPU check on
-review PR #1, 8 experts, K 4,096, N 1,536, 16,384 tokens). The JSON records no device name.
+above what was allocated before the timed calls. Every shape is a required CLI value, no default (the
+recorded run used the shapes of the GPU check on review PR #1: 8 experts, K 4,096, N 1,536, 16,384 tokens); --tokens
+must be a multiple of --experts, so every row has an expert. The JSON records no device name.
 
-Run from the repository root:  PYTHONPATH=. python review/bench_autocast_bf16.py --out review/bench_autocast_bf16.json
+Run from the repository root:  PYTHONPATH=. python review/bench_autocast_bf16.py --out review/bench_autocast_bf16.json \
+    --experts 8 --k 4096 --n 1536 --tokens 16384 --n-sigmoid 32
 """
 from __future__ import annotations
 
@@ -98,10 +100,12 @@ def beta_gk(a_, D, N_out, n_sigmoid, tokens):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
-    ap.add_argument("--experts", type=int, default=8); ap.add_argument("--k", type=int, default=4096)
-    ap.add_argument("--n", type=int, default=1536); ap.add_argument("--tokens", type=int, default=16384)
-    ap.add_argument("--n-sigmoid", type=int, default=32)
+    ap.add_argument("--experts", type=int, required=True); ap.add_argument("--k", type=int, required=True)
+    ap.add_argument("--n", type=int, required=True); ap.add_argument("--tokens", type=int, required=True)
+    ap.add_argument("--n-sigmoid", type=int, required=True)
     a = ap.parse_args()
+    if a.experts <= 0 or a.tokens <= 0 or a.tokens % a.experts:   # equal counts: no trailing rows without an expert
+        ap.error(f"--tokens {a.tokens} must be a positive multiple of --experts {a.experts}")
     torch.manual_seed(0)
     res = {"base": BASE, "torch": torch.__version__, "gpu_total_GiB": round(torch.cuda.get_device_properties(0).total_memory / 2**30, 1),
            "shapes": {"experts": a.experts, "K": a.k, "N": a.n, "tokens": a.tokens, "beta_gk_D": a.k, "beta_gk_N_out": a.n,
